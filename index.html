@@ -323,13 +323,15 @@ html.nuit, html.nuit body { background: #050606; }
   const API = 'https://eewfbieadqiagthlsedf.supabase.co/functions/v1/ecran-backstore';
   const CLE = 'promo-ecran-backstore';
   const TZ = 'America/Toronto';
-  const LECTURE_MS = 10000;
+  // 23 déc. — la lecture complète (commandes, étiquettes, camions) aux 30 s au lieu de 10, et tout aux 5 min la nuit :
+  // la télé faisait 1 260 lectures à l'heure, jour et nuit.
+  const LECTURE_MS = 30000, NUIT_MS = 300000, NUIT_DE = 22, NUIT_A = 5;
   // 14 nov. — les demandes du plancher se relisent seules, plus souvent (lecture légère).
   const APPELS_MS = 4000;
   const MAX_CMD = 4, MAX_CMD_SEUL = 6;
   // 13 nov. — la télé ne se recharge jamais : elle relit sa page toutes les 2 min et se
   // recharge quand une nouvelle version est publiée (changer VERSION à chaque envoi).
-  const VERSION = '2026-12-18-1';
+  const VERSION = '2026-12-23-1';
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const lireJeton = () => { try { return localStorage.getItem(CLE); } catch { return null; } };
@@ -557,7 +559,7 @@ html.nuit, html.nuit body { background: #050606; }
   }
   function dessinerCotes() {
     const tuiles = [];
-    if (Date.now() - derniereReussite > 30000) tuiles.push('<div class="cote panne"><small>Réseau</small><b>Pas de réseau</b></div>');
+    if (Date.now() - derniereReussite > (estNuit() ? NUIT_MS + 60000 : 30000)) tuiles.push('<div class="cote panne"><small>Réseau</small><b>Pas de réseau</b></div>');
     // 13 nov. — Keven : « enlève le camion en haut ». Il ne reste que l'avis « Pas de réseau ».
     $('cotes').innerHTML = tuiles.join('');
   }
@@ -717,6 +719,20 @@ html.nuit, html.nuit body { background: #050606; }
 
   /* ── La lecture ── */
   let lectureAppels = 0, affichee = 0;
+  const FMT_HEURE = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, hour: 'numeric', hourCycle: 'h23' });
+  const estNuit = () => { const h = Number(FMT_HEURE.format(new Date())); return h >= NUIT_DE || h < NUIT_A; };
+  const partieLe = { appels: 0, tout: 0 };
+  let derniereLecture = 0;
+  /** Une lecture à la fois par sorte : une base lente ne reçoit pas des demandes empilées. La nuit, une lecture aux 5 min. */
+  async function relire(seulAppels) {
+    const sorte = seulAppels ? 'appels' : 'tout';
+    const t = Date.now();
+    if (t - partieLe[sorte] < 25000) return;   // pas encore revenue (25 s au plus : une lecture perdue ne bloque pas la télé)
+    if (estNuit() && (seulAppels || t - derniereLecture < NUIT_MS)) return;
+    partieLe[sorte] = t;
+    if (!seulAppels) derniereLecture = t;
+    try { await lire(seulAppels); } finally { partieLe[sorte] = 0; }
+  }
   async function lire(seulAppels) {
     const numero = ++lectureAppels;
     const jeton = lireJeton();
@@ -895,8 +911,8 @@ html.nuit, html.nuit body { background: #050606; }
     } else if (DEMO !== 'etiquette' && DEMO !== 'fait') { setTimeout(() => feter(palier), 700); document.addEventListener('pointerdown', () => feter(palier)); }
     return;
   }
-  setInterval(() => lire(), LECTURE_MS);
-  setInterval(() => lire(true), APPELS_MS);
+  setInterval(() => relire(false), LECTURE_MS);
+  setInterval(() => relire(true), APPELS_MS);
   setInterval(() => dessiner(), 30000);   // les minutes avancent même sans nouvelle lecture
   garderAllume();
   lire().then(verifierSon);
